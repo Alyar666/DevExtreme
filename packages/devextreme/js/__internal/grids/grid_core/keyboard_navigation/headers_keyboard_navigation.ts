@@ -22,7 +22,7 @@ import { Direction } from './const';
 export class HeadersKeyboardNavigationController extends ColumnKeyboardNavigationController {
   protected _columnHeadersView!: Views['columnHeadersView'];
 
-  private leftRightKeysHandler(e: KeyboardKeyDownEvent): void {
+  protected leftRightKeysHandler(e: KeyboardKeyDownEvent): void {
     const { originalEvent } = e;
 
     if (isCommandKeyPressed(originalEvent)) {

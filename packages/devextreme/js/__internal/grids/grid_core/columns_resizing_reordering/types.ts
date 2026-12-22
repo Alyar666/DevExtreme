@@ -5,6 +5,7 @@ import type { ColumnChooserView } from '@ts/grids/grid_core/column_chooser/colum
 
 import type { ColumnHeadersView } from '../column_headers/column_headers';
 import type { Column, ColumnIndex, DropLocationNames } from '../columns_controller/types';
+import type { GridView } from '../grid_view/grid_view';
 import type { HeaderPanel } from '../header_panel/header_panel';
 import type { ColumnPoint, ColumnPointProps } from '../types';
 import type { BoundingRect } from '../views/types';
@@ -52,6 +53,19 @@ export interface ResizingInfo {
   nextColumnWidth: number;
   needToInvertResizing: boolean;
 }
+
+export type ColumnResizeStatus = 'changed' | 'minReached' | 'maxReached' | 'notAllowed';
+
+export interface ColumnResizeResult {
+  status: ColumnResizeStatus;
+  width: number;
+}
+
+export interface ColumnsResizingGridViewExtension {
+  setColumnResizeStatusText: (text: string) => void;
+}
+
+export type ColumnsResizingGridView = GridView & ColumnsResizingGridViewExtension;
 
 export interface CellWidths {
   cellWidth: number;

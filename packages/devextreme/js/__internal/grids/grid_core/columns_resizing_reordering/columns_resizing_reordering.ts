@@ -44,9 +44,13 @@ import type { ModuleItem } from '../modules/modules';
 import modules from '../modules/modules';
 import gridCoreUtils from '../utils';
 import { CLASSES } from './const';
+import { columnsResizingColumnHeadersViewExtender } from './extenders/columns_resizing_column_headers_view';
+import { columnsResizingGridViewExtender } from './extenders/columns_resizing_grid_view';
+import { columnsResizingHeadersKeyboardNavigationExtender } from './extenders/columns_resizing_headers_keyboard_navigation';
 import type {
   CallbackSubscription,
   CellWidths,
+  ColumnResizeResult,
   Coordinates,
   DraggingHeaderEventArgs,
   DraggingPanel,
@@ -65,6 +69,7 @@ const MODULE_NAMESPACE = 'dxDataGridResizingReordering';
 
 const COLUMNS_SEPARATOR_TOUCH_TRACKER_WIDTH = 10;
 const DRAGGING_DELTA = 5;
+const WIDTH_ROUNDING_ERROR = 1.5;
 
 const allowResizing = (that: ModuleItem): boolean => (
   // TODO getController
@@ -972,6 +977,16 @@ export class ColumnsResizerViewController extends modules.ViewController {
     return currentColumnIndex + 1;
   }
 
+  private saveRightScrollOffset(): void {
+    const scrollable = this.getScrollable();
+
+    if (scrollable && this._isRtlParentStyle()) {
+      this._scrollRight = Number(getWidth(scrollable.$content()))
+        - Number(getWidth(scrollable.container()))
+        - scrollable.scrollLeft();
+    }
+  }
+
   private _setupResizingInfo(posX: number): void {
     if (this._targetPoint) {
       const currentColumnIndex = this._targetPoint.columnIndex;
@@ -1031,13 +1046,7 @@ export class ColumnsResizerViewController extends modules.ViewController {
       that._tablePositionController.update(that._targetPoint.y);
       that._columnsSeparatorView.show();
       that._trackerView.show();
-      const scrollable = that.getScrollable();
-
-      if (scrollable && that._isRtlParentStyle()) {
-        that._scrollRight = Number(getWidth(scrollable.$content()))
-          - Number(getWidth(scrollable.container()))
-          - scrollable.scrollLeft();
-      }
+      that.saveRightScrollOffset();
 
       this.resizeStarted.fire();
 
@@ -1409,6 +1418,111 @@ export class ColumnsResizerViewController extends modules.ViewController {
 
   public isResizing(): boolean | undefined {
     return this._isResizing;
+  }
+
+  private canResizeColumn(columnIndex: number): boolean {
+    const columns = this.getController('columns').getVisibleColumns();
+
+    if (!columns[columnIndex]?.allowResizing) {
+      return false;
+    }
+
+    return !isNextColumnResizingMode(this)
+      || Boolean(columns[this._getNextColumnIndex(columnIndex)]?.allowResizing);
+  }
+
+  public canResizeColumnByKeyboard(column: Column): boolean {
+    // The controller is not initialized while resizing is disabled
+    if (!this.isResizingEnabled() || !this.option('keyboardNavigation.enabled')) {
+      return false;
+    }
+
+    const columnIndex = this.getController('columns').getVisibleColumns()
+      .findIndex((visibleColumn) => visibleColumn.index === column.index);
+
+    return this.canResizeColumn(columnIndex);
+  }
+
+  public isResizingEnabled(): boolean {
+    return allowResizing(this);
+  }
+
+  // In the widget mode, the last column fills the free space:
+  // narrowing it below that size changes the width option but nothing on the screen.
+  private correctKeyboardDelta(columnIndex: number, delta: number): number {
+    const columns = this._columnsController.getVisibleColumns();
+
+    if (
+      delta >= 0
+      || isNextColumnResizingMode(this)
+      || columnIndex !== gridCoreUtils.getLastResizableColumnIndex(columns)
+    ) {
+      return delta;
+    }
+
+    const totalWidth = this._columnHeadersView.getColumnWidths()
+      .reduce((sum, width) => sum + width, 0);
+    const hiddenWidth = Math.max(0, Math.floor(totalWidth - this._rowsView.contentWidth()));
+
+    return Math.max(delta, -hiddenWidth);
+  }
+
+  private updateColumnWidthByDelta(columnIndex: number, delta: number): void {
+    const nextColumnIndex = this._getNextColumnIndex(columnIndex);
+    const $header = this._columnHeadersView.getHeaderElement(columnIndex);
+    const $nextHeader = this._columnHeadersView.getHeaderElement(nextColumnIndex);
+
+    this.saveRightScrollOffset();
+    this.resizeStarted.fire();
+    this._isResizing = true;
+
+    try {
+      const isChanged = this._updateColumnsWidthIfNeeded(delta, {
+        startPosX: 0,
+        currentColumnIndex: columnIndex,
+        currentColumnWidth: getBoundingRect($header[0]).width,
+        nextColumnIndex,
+        nextColumnWidth: $nextHeader.length ? getBoundingRect($nextHeader[0]).width : 0,
+        needToInvertResizing: false,
+      });
+
+      if (isChanged) {
+        this._tablePositionController.update();
+      }
+    } finally {
+      this._isResizing = false;
+      this.pointsByColumns(null);
+    }
+  }
+
+  // columnIndex is an index among the rendered leaf columns
+  public resizeColumnBy(columnIndex: number, delta: number): ColumnResizeResult {
+    const getVisibleWidth = (): number => {
+      const header = this._columnHeadersView.getHeaderElement(columnIndex).get<HTMLElement>(0);
+
+      return header?.getBoundingClientRect().width ?? 0;
+    };
+    const isInitialized = Boolean(this._rowsView);
+
+    if (!isInitialized || this._isResizing || !this.canResizeColumn(columnIndex)) {
+      return { status: 'notAllowed', width: 0 };
+    }
+
+    const oldWidth = getVisibleWidth();
+    const correctedDelta = this.correctKeyboardDelta(columnIndex, delta);
+
+    if (correctedDelta) {
+      this.updateColumnWidthByDelta(columnIndex, correctedDelta);
+    }
+
+    const width = getVisibleWidth();
+    const isLimitReached = Math.abs(width - oldWidth) < Math.abs(delta) - WIDTH_ROUNDING_ERROR;
+    const limitStatus = delta < 0 ? 'minReached' : 'maxReached';
+
+    return {
+      status: isLimitReached ? limitStatus : 'changed',
+      width: Math.round(width),
+    };
   }
 
   private pointsByColumns(value?: ColumnPoint[] | null): ColumnPoint[] | null | undefined {
@@ -1878,9 +1992,12 @@ export const columnsResizingReorderingModule = {
   extenders: {
     views: {
       rowsView,
+      columnHeadersView: columnsResizingColumnHeadersViewExtender,
+      gridView: columnsResizingGridViewExtender,
     },
     controllers: {
       editorFactory,
+      headersKeyboardNavigation: columnsResizingHeadersKeyboardNavigationExtender,
     },
   },
 };
